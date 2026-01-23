@@ -5,13 +5,15 @@ import { useState } from "react";
 export default function InsightPage() {
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<any>(null);
+  const [sessionId] = useState(() => crypto.randomUUID());
 
   const analyze = async () => {
     const res = await fetch("http://localhost:8000/insight", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ q: query }),
+      body: JSON.stringify({ q: query, session_id: sessionId, }),
     });
+
     setResult(await res.json());
   };
 

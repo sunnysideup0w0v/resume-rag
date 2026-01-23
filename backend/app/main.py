@@ -10,6 +10,8 @@ from app.rag.insight import insight_resume
 from app.rag.normalize import normalize_resumes
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.models.insight_request import InsightRequest
+
 app = FastAPI();
 
 app.add_middleware(
@@ -45,11 +47,12 @@ def search(q: str = Query(..., description = "검색 질문")):
     ]
   }
 
-from pydantic import BaseModel
-
-class InsightRequest(BaseModel):
-    q: str
-
 @app.post("/insight")
 async def insight(req: InsightRequest):
-    return insight_resume(req.q)
+  print("🔥 /insight called")
+  print("REQ:", req)
+
+  return insight_resume(
+      question=req.q,
+      session_id=req.session_id
+  )

@@ -1,0 +1,1 @@
+from .insight_request import InsightRequest
