@@ -6,6 +6,11 @@ from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 from app.rag.intent import parse_insight_intent
 from app.memory.memory_store import get_memory
+from app.prompts.learning_path import build_learning_path_prompt
+from app.prompts.level_comparison import build_level_comparison_prompt
+from app.prompts.career_insight import build_career_insight_prompt
+from app.rag.summary import build_conversation_summary
+
 
 
 def normalize_role(role: Optional[str]):
@@ -20,8 +25,19 @@ def normalize_role(role: Optional[str]):
         return "backend"
     if "full" in role or "풀" in role:
         return "fullstack"
+    if "unity" in role or "유니티" in role:
+        return "unity"
 
     return role
+
+def normalize_experience(exp):
+    try:
+        return int(exp)
+    except:
+        return None
+
+def candidate_key(meta, idx):
+    return meta.get("contact") or meta.get("email") or meta.get("name") or f"anonymous_{idx}"
 
 
 def insight_resume(question: str, session_id: str):
@@ -57,6 +73,20 @@ def insight_resume(question: str, session_id: str):
         embedding_function=OpenAIEmbeddings()
     )
 
+    search_kwargs = {}
+
+    if query_role:
+        search_kwargs["filter"] = {
+            "role": query_role
+        }
+
+    # docs = vectordb.similarity_search(
+    #     "developer resume",
+    #     k=50,
+    #     **search_kwargs
+    # )
+
+
     docs = vectordb.similarity_search(
         "developer resume",
         k=50
@@ -72,112 +102,51 @@ def insight_resume(question: str, session_id: str):
     # =========================
     # 4️⃣ 전체 후보 정리
     # =========================
-    all_candidates = []
-    for doc in docs:
+    grouped_candidates = defaultdict(list)
+
+    for i, doc in enumerate(docs):
         meta = doc.metadata
+        key = candidate_key(meta, i)
+        grouped_candidates[key].append(doc)
+
+    all_candidates = []
+
+    for key, person_docs in grouped_candidates.items():
+        meta = person_docs[0].metadata
 
         all_candidates.append({
             "name": meta.get("name"),
-            "experience": meta.get("experience"),
-            "role": meta.get("role"),
+            "experience": normalize_experience(meta.get("experience")),
+            "role": normalize_role(meta.get("role")),
             "skills": meta.get("skills", []),
             "contact": meta.get("contact"),
-            "content": doc.page_content
+            "email": meta.get("email"),
+            "content": "\n".join(d.page_content for d in person_docs)
         })
+    
+    # referenced_candidates = [
+    #     c for c in all_candidates
+    #     if (not query_role or c["role"] == query_role)
+    #     and (
+    #         not experience_range
+    #         or (
+    #             c["experience"] is not None
+    #             and experience_range[0] <= c["experience"] <= experience_range[1]
+    #         )
+    #     )
+    # ]
 
-    # =========================
-    # 5️⃣ 역할 / 연차 필터링
-    # =========================
-    # filtered_candidates = []
-
-    # for doc in docs:
-    #     meta = doc.metadata
-
-    #     exp = meta.get("experience")
-    #     doc_role = meta.get("role")
-
-    #     if exp is None:
-    #         continue
-
-    #     # 역할 필터
-    #     if query_role and doc_role != query_role:
-    #         continue
-
-    #     # 연차 필터
-    #     if experience_range:
-    #         min_exp, max_exp = experience_range
-    #         if exp < min_exp or exp > max_exp:
-    #             continue
-
-    #     filtered_candidates.append({
-    #         "name": meta.get("name"),
-    #         "experience": exp,
-    #         "role": doc_role,
-    #         "skills": meta.get("skills", []),
-    #         "contact": meta.get("contact"),
-    #         "content": doc.page_content
-    #     })
-    filtered_candidates = []
-
-    for doc in docs:
-        meta = doc.metadata
-
-        # 연차 안전 변환
-        try:
-            exp = int(meta.get("experience"))
-        except (TypeError, ValueError):
-            continue
-
-        doc_role = normalize_role(meta.get("role"))
-
-        # 역할 필터
-        if role and doc_role != role:
-            continue
-
-        # 연차 필터
-        if experience_range:
-            min_exp, max_exp = experience_range
-            if exp < min_exp or exp > max_exp:
-                continue
-
-        filtered_candidates.append({
-            "name": meta.get("name"),
-            "experience": exp,
-            "role": doc_role,
-            "skills": meta.get("skills", []),
-            "contact": meta.get("contact"),
-            "content": doc.page_content
-        })
-
-
-    # fallback: 연차 무시하고 role만
-    # if not filtered_candidates and query_role:
-    #     filtered_candidates = [
-    #         c for c in all_candidates
-    #         if c["role"] == query_role
-    #     ]
-    if not filtered_candidates:
-        filtered_candidates = [
-            {
-                "name": c.metadata.get("name"),
-                "experience": c.metadata.get("experience"),
-                "role": c.metadata.get("role"),
-                "skills": c.metadata.get("skills", []),
-                "contact": c.metadata.get("contact"),
-                "content": c.page_content
-            }
-            for c in docs
-            # if c.metadata.get("role") == intent.get("role")
-            if normalize_role(c.metadata.get("role")) == intent.get("role")
-        ]
-
-    print("INTENT:", intent)
-    print("DOC COUNT:", len(docs))
-    print("FILTERED:", len(filtered_candidates))
-
-    print("==== RAW METADATA SAMPLE ====")
-    for i, doc in enumerate(docs[:3]):
-        print(f"[{i}]", doc.metadata)
+    referenced_candidates = [
+        c for c in all_candidates
+        if c["role"] == query_role
+        and (
+            not experience_range
+            or (
+                c["experience"] is not None
+                and experience_range[0] <= c["experience"] <= experience_range[1]
+            )
+        )
+    ]
 
     # =========================
     # 6️⃣ LLM 분석 (히스토리 포함)
@@ -188,7 +157,7 @@ def insight_resume(question: str, session_id: str):
     )
 
     resume_contents = "\n\n".join(
-        [c["content"] for c in filtered_candidates]
+        [c["content"] for c in all_candidates]
     )
 
     skill_text = ", ".join(target_skills) if target_skills else "주요 기술 스택"
@@ -201,25 +170,48 @@ def insight_resume(question: str, session_id: str):
 
     role_text = query_role if query_role else "개발자"
 
-    prompt = f"""
-너는 개발자 이력서를 분석하는 커리어 컨설턴트야.
+    # =========================
+    # 7️⃣ 요청별 프롬프트 설정
+    # =========================
 
-[이전 대화]
-{chat_history}
+    intent_type = intent.get("intent")
+    # memory = get_memory(session_id)
 
-[현재 질문]
-{question}
+    # conversation_summary = build_conversation_summary(memory)
 
-[이력서]
-{resume_contents}
+    # context_block = ""
+    # if conversation_summary:
+    #     context_block = f"""
+    # 이전 대화 맥락:
+    # {conversation_summary}
 
-위 이력서를 기준으로 아래를 분석해줘.
+    # 위 맥락을 반드시 고려해서 질문에 답해.
+    # """ 
 
-- {skill_text} 평균 활용 수준
-- 해당 연차 개발자들이 수행 가능한 실무 업무 범위
+    if intent_type == "learning_path":
+        prompt = build_learning_path_prompt(
+            role=query_role,
+            question=question,
+            resume_contents=resume_contents,
+        )
 
-간결하고 인사이트 위주로 작성해줘.
-"""
+    elif intent_type == "level_comparison":
+        prompt = build_level_comparison_prompt(
+            role=query_role,
+            question=question,
+            resume_contents=resume_contents,
+            experience_range=experience_range,
+            # context=context_block
+        )
+
+    elif intent_type == "career_insight":
+        prompt = build_career_insight_prompt(
+            role=query_role,
+            question=question,
+            resume_contents=resume_contents,
+            experience_range=experience_range,
+        )
+
 
     analysis_result = llm.invoke(prompt).content
 
@@ -243,9 +235,10 @@ def insight_resume(question: str, session_id: str):
     return {
         "summary_text": summary_text,   # ✅ 프론트에서 바로 렌더링 가능
         "summary": {
+            "intent": intent_type,
             "experience_group": exp_text,
             "role": role_text,
-            "analysis": analysis_result
+            "analysis": analysis_result,
         },
         "developers": [
             {
@@ -253,9 +246,10 @@ def insight_resume(question: str, session_id: str):
                 "experience": c["experience"],
                 "role": c["role"],
                 "skills": c["skills"],
-                "contact": c["contact"]
+                "contact": c["contact"],
+                "email": c["email"]
             }
-            for c in filtered_candidates
+            for c in referenced_candidates
         ],
         "cta": "참고된 개발자들과 커피챗을 진행해볼까요?"
     }

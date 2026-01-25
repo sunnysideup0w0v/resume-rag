@@ -1,6 +1,10 @@
 # openai key
 .env
 
+# home Test
+new_resumes/
+resumes/
+
 # Python 가상환경
 venv/
 env/
